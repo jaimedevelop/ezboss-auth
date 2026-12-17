@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { betterAuth } from 'better-auth';
+import { browserAccounts } from '../src/services/browserAccounts.js';
+
+test('browser accounts switch verified sessions and sign out together', async () => {
+  const origin = 'http://localhost:3000';
+  const auth = betterAuth({ baseURL: origin, session:{cookieCache:{enabled:false}}, secret: crypto.randomUUID(), emailAndPassword: { enabled:true },
+    plugins:[browserAccounts(origin)] });
+  const jar = new Map<string,string>();
+  const cookies = () => [...jar.values()].join('; ');
+  async function request(path:string, body?:object, cookie = cookies()) {
+    const response = await auth.handler(new Request(origin+'/api/auth/'+path, {
+      method:body?'POST':'GET', headers:{origin, cookie, 'content-type':'application/json','x-ezboss-csrf':'1'},
+      body:JSON.stringify(body),
+    }));
+    for (const value of response.headers.getSetCookie()) {
+      const pair = value.split(';')[0];
+      jar.set(pair.split('=')[0],pair);
+    }
+    assert.equal(response.status,200,path);
+    return response.json();
+  }
+  const accounts = (action:string,id?:string) => request('browser-accounts',{action,id});
+  const sessions:string[] = [];
+  for (const name of ['one','two','three']) {
+    if (sessions.length) await accounts('add');
+    await request('sign-up/email',{name,email:name+'@example.com',password:crypto.randomUUID()});
+    sessions.push(cookies());
+  }
+  const list = await accounts('list');
+  assert.equal(list.length,3);
+  assert.deepEqual(Object.keys(list[0]).sort(),['email','id']);
+  for (const item of list.slice(1)) {
+    await accounts('switch',item.id);
+    assert.equal((await request('get-session')).user.email,item.email);
+  }
+  await request('sign-out',{});
+  for (const cookie of sessions) assert.equal((await request('get-session',undefined,cookie))?.user.email,undefined);
+});

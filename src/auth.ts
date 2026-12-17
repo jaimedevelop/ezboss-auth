@@ -1,3 +1,4 @@
+import { browserAccounts } from './services/browserAccounts.js';
 import { randomUUID } from 'node:crypto';
 import { totpReplayGuard } from './services/totpReplay.js';
 import { APIError, createAuthMiddleware, getOAuthState } from 'better-auth/api';
@@ -149,6 +150,7 @@ export function createAuth(env: Environment, database: Pool, deliver: DeliverMai
       ipAddress: { ipAddressHeaders: ['x-ezboss-peer-ip'] },
     },
     plugins: [
+      browserAccounts(env.appOrigin),
       twoFactor({ issuer: 'EzBoss', totpOptions: { digits: 6, period: 30 }, backupCodeOptions: { storeBackupCodes: 'encrypted' } }),
       passkey({ rpID: new URL(env.appOrigin).hostname, rpName: 'EzBoss', origin: env.appOrigin,
         authenticatorSelection: { userVerification: 'required' } }),
