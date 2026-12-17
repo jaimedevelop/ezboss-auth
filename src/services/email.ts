@@ -1,3 +1,4 @@
+import { brandedSender, publicMailLink } from "./mailIdentity.js";
 import type { Environment } from '../env.js';
 
 export type Mail = { to: string; url: string; kind: 'verification' | 'reset' | 'first-password' }
@@ -19,7 +20,7 @@ export function createMailDelivery(env: Environment, request: typeof fetch = fet
     const { to, kind } = mail;
     if (kind !== 'merge') {
       const target = new URL(mail.url);
-      if (target.origin !== env.baseURL && target.origin !== env.appOrigin) throw new Error('Invalid mail link origin');
+      if (!publicMailLink(mail.url) || (target.origin !== env.baseURL && target.origin !== env.appOrigin)) throw new Error('Invalid mail link origin');
     }
 
     const subjects = {
@@ -30,7 +31,7 @@ export function createMailDelivery(env: Environment, request: typeof fetch = fet
     };
     const action = kind === 'verification' ? 'Verify your email' : 'Reset your password';
     const body = new FormData();
-    body.set('from', env.MAILGUN_FROM);
+    body.set('from', brandedSender(env.MAILGUN_FROM));
     body.set('to', to);
     body.set('subject', subjects[kind]);
     body.set('text', kind === 'merge'
@@ -38,6 +39,9 @@ export function createMailDelivery(env: Environment, request: typeof fetch = fet
       : kind === 'first-password'
       ? `Someone tried to sign in to your EzBoss account with a password. If that was you, verify your Google sign-in and create an EzBoss password here:\n${mail.url}\n\nIf you did not request this, ignore this email.`
       : `${action} using this one-time link:\n${mail.url}\n\nIf you did not request this, you can ignore this email.`);
+    const html = String(body.get('text')).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+      .replace(/https:\/\/[^\s]+/g, url => `<a href="${url}">${subjects[kind]}</a>`).replaceAll('\n', '<br>');
+    body.set('html', `<p><strong>EzBoss</strong></p><p>${html}</p>`);
     body.set('o:tracking', 'no');
     body.set('o:tracking-clicks', 'no');
     body.set('o:tracking-opens', 'no');
