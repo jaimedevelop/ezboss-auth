@@ -127,8 +127,12 @@ export function createAuth(env: Environment, database: Pool, deliver: DeliverMai
         }
         if (source.action !== 'create-user' || source.oauth?.providerId !== 'google') return;
         const profile = source.oauth.profile as {sub?: unknown} | undefined;
-        if (!context.path?.startsWith('/callback/') || user.emailVerified !== true ||
-            typeof profile?.sub !== 'string' || !env.googleMigrationSubjects.has(profile.sub)) {
+        const signup = env.AUTH_TERMS_VERSION && env.AUTH_PRIVACY_VERSION &&
+          (await getOAuthState())?.ezbossSignup === true;
+        if (!context.path?.startsWith('/callback/') ||
+            context.params?.id !== 'google' || user.emailVerified !== true ||
+            typeof profile?.sub !== 'string' || !profile.sub ||
+            (!signup && !env.googleMigrationSubjects.has(profile.sub))) {
           return {error:'google_migration_not_allowed'};
         }
       },

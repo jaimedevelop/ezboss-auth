@@ -11,6 +11,7 @@ import type { DeliverMail } from '../services/email.js';
 export function securityRoutes(auth:Auth,env:Environment,database:Pool,deliver:DeliverMail) {
   const router=Router();
   router.get('/config',(_req,res)=>res.json({appOrigin:env.appOrigin,providers:env.GOOGLE_CLIENT_ID?['google']:[],
+    googleSignupEnabled:Boolean(env.GOOGLE_CLIENT_ID && env.AUTH_TERMS_VERSION && env.AUTH_PRIVACY_VERSION),
     googleMigrationEnabled:env.googleMigrationSubjects.size>0,
     termsVersion:env.AUTH_TERMS_VERSION||null,privacyVersion:env.AUTH_PRIVACY_VERSION||null,
     termsURL:env.AUTH_TERMS_URL||null,privacyURL:env.AUTH_PRIVACY_URL||null}));
@@ -31,7 +32,11 @@ export function securityRoutes(auth:Auth,env:Environment,database:Pool,deliver:D
   router.use('/merge',accountMergeRoutes(auth,env,database,deliver));
   router.post('/status',async(_req,res)=>{
     try{const consent=(await database.query('SELECT "acceptedTermsVersion","acceptedPrivacyVersion","termsAcceptedAt" FROM "user" WHERE id=$1',[res.locals.session.user.id])).rows[0];
-      res.json({legalAccepted:Boolean(env.AUTH_TERMS_VERSION && consent?.termsAcceptedAt && consent.acceptedTermsVersion===env.AUTH_TERMS_VERSION && consent.acceptedPrivacyVersion===env.AUTH_PRIVACY_VERSION)});
+      const google = env.googleMigrationSubjects.size
+        ? (await database.query(`SELECT "accountId" FROM account WHERE "userId"=$1 AND "providerId"='google'`,[res.locals.session.user.id])).rows
+        : [];
+      const migrationEligible = google.length === 1 && env.googleMigrationSubjects.has(google[0].accountId);
+      res.json({migrationEligible,legalAccepted:Boolean(env.AUTH_TERMS_VERSION && consent?.termsAcceptedAt && consent.acceptedTermsVersion===env.AUTH_TERMS_VERSION && consent.acceptedPrivacyVersion===env.AUTH_PRIVACY_VERSION)});
     }catch{res.status(503).json({error:'Authentication unavailable'});}
   });
   router.post('/consent',async(req,res)=>{

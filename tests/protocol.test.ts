@@ -364,6 +364,16 @@ test('real PostgreSQL protocol: verification, signed native bearer, MFA intermed
   const passwordSession = await call('/sign-in/email',{email:googleFirst,password:firstPassword});
   assert.equal((await (await call('/get-session',undefined,cookies(passwordSession))).json()).user.id,'fixture-google-user');
 
+  // Start a fresh rate-limit window for the independent signup scenario.
+  await pool.query(`UPDATE "rateLimit" SET "lastRequest"=0`);
+  for (const verified of [false,true]) {
+    const signup = await call('/sign-in/social',{provider:'google',requestSignUp:true,
+      additionalData:{ezbossSignup:true},callbackURL:env.appOrigin+'/auth/google/complete',errorCallbackURL:env.appOrigin+'/login'});
+    const callback = await oauthCallback(new URL((await signup.json()).url),cookies(signup),'new-social@example.test','123456789',verified);
+    const created = await pool.query(`SELECT "termsAcceptedAt" FROM "user" WHERE email=$1`,['new-social@example.test']);
+    assert.equal(created.rowCount,verified?1:0,callback.headers.get('location')||'missing callback');
+    if(verified)assert.equal(created.rows[0].termsAcceptedAt,null);
+  }
  } finally {
   if(server) await new Promise<void>((resolve,reject)=>server!.close(error=>error?reject(error):resolve()));
   await pool.end();
