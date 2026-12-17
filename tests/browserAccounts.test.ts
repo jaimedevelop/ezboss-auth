@@ -30,7 +30,7 @@ test('browser accounts switch verified sessions and sign out together', async ()
   }
   const list = await accounts('list');
   assert.equal(list.length,3);
-  assert.deepEqual(Object.keys(list[0]).sort(),['email','id']);
+  assert.deepEqual(Object.keys(list[0]).sort(),['email','id','image']);
   for (const item of list.slice(1)) {
     await accounts('switch',item.id);
     assert.equal((await request('get-session')).user.email,item.email);

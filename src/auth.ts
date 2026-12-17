@@ -1,5 +1,5 @@
 import { browserAccounts } from './services/browserAccounts.js';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { totpReplayGuard } from './services/totpReplay.js';
 import { APIError, createAuthMiddleware, getOAuthState } from 'better-auth/api';
 import { betterAuth } from 'better-auth';
@@ -11,12 +11,26 @@ import type { Environment } from './env.js';
 import type { DeliverMail } from './services/email.js';
 
 export function createAuth(env: Environment, database: Pool, deliver: DeliverMail) {
+  // Count invalid passwords independently of session reads and successful logins.
+  const failureKey = (email: string) => 'password-failures:' +
+    createHmac('sha256', env.BETTER_AUTH_SECRET).update(email.trim().toLowerCase()).digest('hex');
+  const cooldown = 60_000;
+  const maxFailures = 5;
   return betterAuth({
     appName: 'EzBoss', baseURL: env.baseURL, basePath: '/api/auth', secret: env.BETTER_AUTH_SECRET,
     database, trustedOrigins: [env.appOrigin],
     // OAuth linking remains available to the server wrapper after merge verification.
     disabledPaths: ['/link-social'],
     hooks: { before: createAuthMiddleware(async ctx => {
+      if (ctx.path === '/sign-in/email' && typeof ctx.body?.email === 'string') {
+        const { rows: [failure] } = await database.query(
+          'SELECT "lastRequest" FROM "rateLimit" WHERE key=$1 AND count >= $2',
+          [failureKey(ctx.body.email), maxFailures]);
+        const remaining = Number(failure?.lastRequest) + cooldown - Date.now();
+        if (remaining > 0) {
+          throw new APIError('TOO_MANY_REQUESTS', { message: 'Please wait before trying again.' }, { 'Retry-After': String(Math.ceil(remaining / 1000)) });
+        }
+      }
       if (ctx.path === '/sign-up/email') {
         const password = ctx.body?.password;
         if (typeof password === 'string' && (!/\p{Lu}/u.test(password) || !/[\p{P}\p{S}]/u.test(password) || !/\p{Nd}/u.test(password))) {
@@ -39,9 +53,21 @@ export function createAuth(env: Environment, database: Pool, deliver: DeliverMai
     }), after: createAuthMiddleware(async ctx => {
       const failure = ctx.context.returned;
       const email = ctx.body?.email;
-      if (ctx.path !== '/sign-in/email' || !(failure instanceof APIError) ||
-          failure.body?.code !== 'INVALID_EMAIL_OR_PASSWORD' || typeof email !== 'string' ||
-          !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return;
+      if (ctx.path !== '/sign-in/email' || typeof email !== 'string') return;
+      const key = failureKey(email);
+      if (!(failure instanceof APIError)) {
+        await database.query('DELETE FROM "rateLimit" WHERE key=$1', [key]);
+        return;
+      }
+      if (failure.body?.code !== 'INVALID_EMAIL_OR_PASSWORD') return;
+      const now = Date.now();
+      await database.query(`
+        INSERT INTO "rateLimit"(id,key,count,"lastRequest") VALUES($1,$2,1,$3)
+        ON CONFLICT(key) DO UPDATE SET
+          count=CASE WHEN "rateLimit"."lastRequest" <= $4 THEN 1 ELSE "rateLimit".count+1 END,
+          "lastRequest"=EXCLUDED."lastRequest"
+      `, [randomUUID(), key, now, now - cooldown]);
+      if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return;
 
       // Keep the sign-in response identical for unknown addresses and both account types.
       // This service runs as a persistent Express process, so mail can follow the response.
@@ -140,7 +166,11 @@ export function createAuth(env: Environment, database: Pool, deliver: DeliverMai
     session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24, freshAge: 300,
       cookieCache: { enabled: false } },
     rateLimit: { enabled: true, storage: 'database', window: 60, max: 60,
-      customRules: { '/sign-in/email': { window: 60, max: 5 }, '/sign-up/email': { window: 60, max: 3 },
+      // Better Auth resets after inactivity. Keep peer burst windows short so
+      // normal navigation through a shared proxy cannot accumulate for minutes.
+      customRules: { '/get-session': { window: 1, max: 30 },
+        '/browser-accounts': { window: 2, max: 20 },
+        '/sign-in/email': { window: 5, max: 15 }, '/sign-up/email': { window: 60, max: 3 },
         '/request-password-reset': { window: 60, max: 3 }, '/send-verification-email': { window: 60, max: 3 },
         '/two-factor/*': { window: 60, max: 5 } } },
     advanced: {

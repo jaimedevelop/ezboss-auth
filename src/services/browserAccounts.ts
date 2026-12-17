@@ -30,7 +30,7 @@ export function browserAccounts(origin: string) {
         const accounts = [current, ...saved].filter((item, index, all) =>
           item.session.expiresAt > new Date() && all.findIndex(other => other.user.id === item.user.id) === index);
         if (ctx.body.action === 'list') {
-          return ctx.json(accounts.map(({ user }) => ({ id: user.id, email: user.email })));
+          return ctx.json(accounts.map(({ user }) => ({ id: user.id, email: user.email, image: user.image ?? null })));
         }
         const target = accounts.find(item => item.user.id === ctx.body.id);
         if (ctx.body.action === 'switch') {

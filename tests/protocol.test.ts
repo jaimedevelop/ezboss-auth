@@ -54,6 +54,18 @@ test('real PostgreSQL protocol: verification, signed native bearer, MFA intermed
   assert.ok([200,302].includes(verification.status));
   const login = await call('/sign-in/email',{email,password});
   assert.equal(login.status,200);
+  peer='192.0.2.83';
+  const signIn = (candidate:string) => call('/sign-in/email',{email,password:candidate});
+  for (let i=0;i<6;i++) assert.equal((await signIn(password)).status,200);
+  assert.equal((await signIn('wrong-password')).status,401);
+  assert.equal((await signIn(password)).status,200);
+  for (let i=0;i<5;i++) assert.equal((await signIn('wrong-password')).status,401);
+  const blocked = await signIn(password);
+  assert.equal(blocked.status,429);
+  assert.ok(Number(blocked.headers.get('retry-after'))>0);
+  assert.equal((await call('/sign-in/email',{email:'other@example.test',password})).status,401);
+  await pool.query(`UPDATE "rateLimit" SET "lastRequest"=0 WHERE key LIKE 'password-failures:%'`);
+  peer='127.0.0.1';
   const signedToken = login.headers.get('set-auth-token'); assert.ok(signedToken?.includes('.'));
   const cookie = cookies(login);
   const session = await call('/get-session',undefined,undefined,signedToken!);
