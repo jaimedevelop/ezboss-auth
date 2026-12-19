@@ -1,5 +1,5 @@
 import { APIError, createAuthEndpoint, createAuthMiddleware, sessionMiddleware } from 'better-auth/api';
-import { expireCookie, setSessionCookie } from 'better-auth/cookies';
+import { deleteSessionCookie, expireCookie, setSessionCookie } from 'better-auth/cookies';
 import type { GenericEndpointContext } from 'better-auth';
 import { z } from 'zod';
 
@@ -18,7 +18,7 @@ export function browserAccounts(origin: string) {
     endpoints: {
       browserAccounts: createAuthEndpoint('/browser-accounts', {
         method: 'POST', requireHeaders: true, use: [sessionMiddleware],
-        body: z.object({ action: z.enum(['list', 'add', 'switch']), id: z.string().optional() }),
+        body: z.object({ action: z.enum(['list', 'add', 'switch', 'remove']), id: z.string().optional() }),
       }, async ctx => {
         if (ctx.headers.get('origin') !== origin || ctx.headers.get('x-ezboss-csrf') !== '1') {
           throw new APIError('FORBIDDEN');
@@ -32,18 +32,37 @@ export function browserAccounts(origin: string) {
         if (ctx.body.action === 'list') {
           return ctx.json(accounts.map(({ user }) => ({ id: user.id, email: user.email, image: user.image ?? null })));
         }
-        const target = accounts.find(item => item.user.id === ctx.body.id);
-        if (ctx.body.action === 'switch') {
+        const { action, id } = ctx.body;
+        const target = accounts.find(item => item.user.id === id);
+        let parked = accounts;
+        let activeRemoved = false;
+        if (action === 'remove') {
+          const removed = id === undefined ? current : target;
+          if (!removed) throw new APIError('UNAUTHORIZED');
+          const remaining = accounts.filter(item => item.user.id !== removed.user.id);
+          const revoked = [current, ...saved].filter(item => item.user.id === removed.user.id);
+          await ctx.context.internalAdapter.deleteSessions(revoked.map(item => item.session.token));
+          activeRemoved = removed === current;
+          if (activeRemoved) {
+            if (remaining.length) await setSessionCookie(ctx, remaining[0]);
+            else deleteSessionCookie(ctx);
+          }
+          parked = remaining.slice(1);
+        } else if (action === 'switch') {
           if (!target) throw new APIError('UNAUTHORIZED');
           await setSessionCookie(ctx, target);
+          parked = accounts.filter(item => item !== target);
         } else if (accounts.length >= 10) {
           throw new APIError('BAD_REQUEST', { code: 'ACCOUNT_LIMIT', message: 'Account limit reached' });
         }
-        const parked = accounts.filter(item => item !== target || ctx.body.action === 'add');
         const config = cookie(ctx);
-        await ctx.setSignedCookie(config.name, parked.map(item => item.session.token).join(','),
-          ctx.context.secret, { ...config.attributes, maxAge: ctx.context.options.session?.expiresIn });
-        return ctx.json({ success: true });
+        if (parked.length) {
+          await ctx.setSignedCookie(config.name, parked.map(item => item.session.token).join(','),
+            ctx.context.secret, { ...config.attributes, maxAge: ctx.context.options.session?.expiresIn });
+        } else {
+          expireCookie(ctx, config);
+        }
+        return ctx.json({ success: true, activeRemoved, signedOut: activeRemoved && accounts.length === 1 });
       }),
     },
     hooks: { before: [{

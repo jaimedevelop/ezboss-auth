@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { betterAuth } from 'better-auth';
 import { browserAccounts } from '../src/services/browserAccounts.js';
 
-test('browser accounts switch verified sessions and sign out together', async () => {
+for (const mode of ['all', 'individual']) test(`browser accounts sign out: ${mode}`, async () => {
   const origin = 'http://localhost:3000';
   const auth = betterAuth({ baseURL: origin, session:{cookieCache:{enabled:false}}, secret: crypto.randomUUID(), emailAndPassword: { enabled:true },
     plugins:[browserAccounts(origin)] });
@@ -35,6 +35,16 @@ test('browser accounts switch verified sessions and sign out together', async ()
     await accounts('switch',item.id);
     assert.equal((await request('get-session')).user.email,item.email);
   }
-  await request('sign-out',{});
+  if (mode === 'all') {
+    await request('sign-out',{});
+  } else {
+    const [active, other, last] = await accounts('list');
+    assert.equal((await accounts('remove', other.id)).activeRemoved, false);
+    assert.deepEqual((await accounts('list')).map((item:{id:string}) => item.id), [active.id,last.id]);
+    assert.deepEqual(await accounts('remove'), { success: true, activeRemoved: true, signedOut: false });
+    assert.equal((await request('get-session')).user.id,last.id);
+    assert.equal((await accounts('remove',last.id)).signedOut, true);
+    assert.equal(await request('get-session'), null);
+  }
   for (const cookie of sessions) assert.equal((await request('get-session',undefined,cookie))?.user.email,undefined);
 });
