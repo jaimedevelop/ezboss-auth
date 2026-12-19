@@ -44,14 +44,18 @@ test('real PostgreSQL protocol: verification, signed native bearer, MFA intermed
   }
   peer = '127.0.0.1';
   const email = 'proof@example.test';
-  const signup = await call('/sign-up/email',{name:'Proof',email,password,acceptedTermsVersion:'proof-1',acceptedPrivacyVersion:'proof-1'});
+  const signup = await call('/sign-up/email',{name:'Proof',email,password,callbackURL:env.appOrigin+'/verify-email?returnTo=%2Femployee-account',acceptedTermsVersion:'proof-1',acceptedPrivacyVersion:'proof-1'});
   assert.equal(signup.status,200);
   assert.equal(signup.headers.get('set-auth-token'),null,'unverified signup must not issue a credential');
   assert.equal(messages.length,1);
   assert.equal(messages[0].kind,'verification');
   if (messages[0].kind==='merge') throw new Error('Expected a verification link');
   const verification = await auth.handler(new Request(messages[0].url));
-  assert.ok([200,302].includes(verification.status));
+  assert.equal(verification.status,302);
+  assert.equal(verification.headers.get('location'),env.appOrigin+'/verify-email?complete=1&returnTo=%2Femployee-account');
+  assert.match(verification.headers.get('set-cookie')||'',/better-auth.session_token=/);
+  const replay=await auth.handler(new Request(messages[0].url));
+  assert.doesNotMatch(replay.headers.get('set-cookie')||'',/better-auth.session_token=/);
   const login = await call('/sign-in/email',{email,password});
   assert.equal(login.status,200);
   peer='192.0.2.83';

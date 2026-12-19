@@ -101,8 +101,20 @@ export function createAuth(env: Environment, database: Pool, deliver: DeliverMai
       },
     },
     emailVerification: {
-      sendOnSignUp: true, sendOnSignIn: true, autoSignInAfterVerification: false, expiresIn: 3600,
-      sendVerificationEmail: async ({ user, url }) => deliver({ to: user.email, url, kind: 'verification' }),
+      sendOnSignUp: true, sendOnSignIn: true, autoSignInAfterVerification: true, expiresIn: 3600,
+      sendVerificationEmail: async ({ user, url }) => {
+        // Use the same public proxy as browser sign-in so the cookie belongs to the app.
+        const link = new URL(url);
+        const callback = new URL(link.searchParams.get('callbackURL') || '/', env.appOrigin);
+        const complete = new URL('/verify-email', env.appOrigin);
+        complete.searchParams.set('complete', '1');
+        if (callback.origin === env.appOrigin) {
+          complete.searchParams.set('returnTo', callback.pathname === '/verify-email'
+            ? callback.searchParams.get('returnTo') || '/' : callback.pathname + callback.search);
+        }
+        link.searchParams.set('callbackURL', complete.href);
+        await deliver({ to: user.email, url: env.appOrigin + link.pathname + link.search, kind: 'verification' });
+      },
     },
     socialProviders: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? {
       google: {
